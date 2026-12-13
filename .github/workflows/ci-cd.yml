@@ -1,0 +1,128 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PROJECT: DocumentSearch.csproj
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    name: Build & publish
+    # Tesseract's NuGet package ships Windows native DLLs, and the app is hosted on IIS.
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+          cache: true
+          cache-dependency-path: packages.lock.json
+
+      - name: Restore
+        run: dotnet restore ${{ env.PROJECT }} --locked-mode
+
+      - name: Build
+        run: dotnet build ${{ env.PROJECT }} --configuration Release --no-restore
+
+      # Add a test step here once a test project exists:
+      # - run: dotnet test --configuration Release --no-build
+
+      - name: Publish
+        run: >
+          dotnet publish ${{ env.PROJECT }}
+          --configuration Release
+          --runtime win-x64
+          --self-contained false
+          --no-restore
+          --output publish
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: documentsearch-win-x64
+          path: publish
+          retention-days: 14
+
+  deploy:
+    name: Deploy to IIS
+    needs: build
+    # Only deploy commits that land on main, never pull requests.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Runs on the self-hosted runner installed on the IIS server.
+    runs-on: [self-hosted, windows, iis]
+    environment: production
+
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: documentsearch-win-x64
+          path: publish
+
+      - name: Deploy files
+        shell: powershell
+        env:
+          SITE_PATH: ${{ vars.IIS_SITE_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:SITE_PATH) { throw "Repository variable IIS_SITE_PATH is not set." }
+          if (-not (Test-Path $env:SITE_PATH)) { throw "IIS site folder '$env:SITE_PATH' does not exist." }
+
+          # app_offline.htm makes the ASP.NET Core Module stop the app and release file locks.
+          $offline = Join-Path $env:SITE_PATH 'app_offline.htm'
+          Set-Content -Path $offline -Value '<h1>Updating, back in a moment.</h1>' -Encoding utf8
+          Start-Sleep -Seconds 5
+
+          try {
+            # Mirror the new build into the site, but never delete or overwrite:
+            #   Documents\  - uploaded files
+            #   TempOCR\    - OCR scratch folder
+            #   logs\       - IIS stdout logs
+            #   appsettings.Production.json - server-only settings and secrets
+            #   app_offline.htm - removed below
+            robocopy publish $env:SITE_PATH /MIR /R:3 /W:5 /NP /NFL /NDL `
+              /XD Documents TempOCR logs `
+              /XF appsettings.Production.json app_offline.htm
+            # robocopy exit codes 0-7 mean success; 8+ means at least one failure.
+            if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
+          }
+          finally {
+            Remove-Item $offline -ErrorAction SilentlyContinue
+          }
+          exit 0
+
+      - name: Smoke test
+        if: vars.IIS_HEALTH_URL != ''
+        shell: powershell
+        env:
+          HEALTH_URL: ${{ vars.IIS_HEALTH_URL }}
+        run: |
+          # Any HTTP response (even 401) proves the app started; only connection/5xx errors fail.
+          for ($i = 1; $i -le 6; $i++) {
+            try {
+              $r = Invoke-WebRequest $env:HEALTH_URL -UseBasicParsing -TimeoutSec 15
+              Write-Host "App responded: $($r.StatusCode)"; exit 0
+            } catch {
+              $code = $_.Exception.Response.StatusCode.value__
+              if ($code -and $code -lt 500) { Write-Host "App responded: $code"; exit 0 }
+              Write-Host "Attempt $i failed: $($_.Exception.Message)"; Start-Sleep -Seconds 10
+            }
+          }
+          throw "App did not respond at $env:HEALTH_URL"

@@ -39,6 +39,9 @@ publish/
 
 
 
+## Server-only settings (secrets) - lives in the IIS site folder, never in git
+appsettings.Production.json
+
 ## OS files
 .DS_Store
 Thumbs.db

@@ -4,6 +4,10 @@
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Lock file lets CI restore reproducibly and cache NuGet packages -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Deployment target (IIS on Windows); also recorded in the lock file -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
 
   <ItemGroup>
