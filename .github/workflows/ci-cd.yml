@@ -77,7 +77,8 @@ jobs:
           path: publish
 
       - name: Deploy files
-        shell: powershell
+        # Bypass applies only to this step; the machine's execution policy (Restricted) is unchanged.
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         env:
           SITE_PATH: ${{ vars.IIS_SITE_PATH }}
         run: |
@@ -110,7 +111,8 @@ jobs:
 
       - name: Smoke test
         if: vars.IIS_HEALTH_URL != ''
-        shell: powershell
+        # Bypass applies only to this step; the machine's execution policy (Restricted) is unchanged.
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         env:
           HEALTH_URL: ${{ vars.IIS_HEALTH_URL }}
         run: |
